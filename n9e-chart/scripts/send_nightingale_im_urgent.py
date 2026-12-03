@@ -341,7 +341,8 @@ def timeformat(ts: int) -> str:
 def build_mute_option_value(duration: str, group_id: int, group_name: str, rule_name: str,
                              instance: str, trigger_time: int, tags: List[str],
                              is_aggregated: bool = False, instances: List[str] = None,
-                             app_id: str = "", app_secret: str = "") -> str:
+                             app_id: str = "", app_secret: str = "",
+                             instance_tags: Dict[str, List[str]] = None) -> str:
     """构建屏蔽选项 value（向回调服务注册得到短 token）。
 
     避免飞书 select_static option value 长度限制导致 200340 错误，
@@ -366,6 +367,9 @@ def build_mute_option_value(duration: str, group_id: int, group_name: str, rule_
         }
         if is_aggregated and instances:
             mute_data['instances'] = instances
+        if is_aggregated and instance_tags:
+            # 每台主机使用自己事件的完整标签，避免复用首条事件的 name/public_ip 等标签
+            mute_data['instance_tags'] = instance_tags
 
         try:
             reg_resp = requests.post(
@@ -825,6 +829,7 @@ def send_cards(app_id: str, app_secret: str, sendtos: List[str],
 
                     is_aggregated = item.get("is_aggregated", False)
                     instances = []
+                    instance_tags = {}
                     if is_aggregated:
                         for ev in raw_events:
                             if isinstance(ev, dict):
@@ -832,6 +837,10 @@ def send_cards(app_id: str, app_secret: str, sendtos: List[str],
                                 ev_instance = ev_tags_map.get('instance', '')
                                 if ev_instance and ev_instance not in instances:
                                     instances.append(ev_instance)
+                                    ev_tags = ev.get('tags') or [
+                                        f"{k}={v}" for k, v in ev_tags_map.items()
+                                    ]
+                                    instance_tags[ev_instance] = ev_tags
 
                     durations = [
                         ("屏蔽 1 天", "1d"),
@@ -849,7 +858,7 @@ def send_cards(app_id: str, app_secret: str, sendtos: List[str],
                         option_value = build_mute_option_value(
                             duration, group_id, group_name, rule_name_for_mute,
                             instance, trigger_time, tags_list, is_aggregated, instances,
-                            app_id, app_secret
+                            app_id, app_secret, instance_tags=instance_tags
                         )
                         if option_value:
                             mute_options.append({
