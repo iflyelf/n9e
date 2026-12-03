@@ -179,7 +179,7 @@ replicaCount: 3
 # 镜像
 image:
   repository: iflyelf/nightingale
-  tag: "v8.2.0-aggregation"
+  tag: "9.4.0-aggregation"
   pullPolicy: IfNotPresent
 
 # 外置数据库

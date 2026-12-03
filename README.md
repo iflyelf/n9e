@@ -235,7 +235,7 @@ docker run --rm nightingale:local n9e --version
 ```bash
 cd upstream
 # 检出到指定 tag（保持版本对齐）
-git checkout v8.2.0
+git checkout v9.4.0
 cd ..
 python3 apply-aggregation-patch.py
 
