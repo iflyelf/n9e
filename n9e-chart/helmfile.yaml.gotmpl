@@ -1,0 +1,219 @@
+# n9e (Nightingale) Helmfile 配置
+# 说明：使用 Helmfile 管理本地固定版本 Chart（./charts/n9e-<chartVersion>.tgz），
+#       支持多环境、SWR 私有镜像、自动清理、Terminating 命名空间等待与旧资源归属修复。
+
+environments:
+  default:
+    values:
+      - values/_base.yaml.gotmpl
+  dev:
+    values:
+      - values/_base.yaml.gotmpl
+      - namespace: n9e-dev
+      - environment: development
+      - replicas: 1
+  staging:
+    values:
+      - values/_base.yaml.gotmpl
+      - namespace: n9e-staging
+      - environment: staging
+      - replicas: 2
+  prod:
+    values:
+      - values/_base.yaml.gotmpl
+      - namespace: n9e
+      - environment: production
+      - replicas: 2
+
+---
+repositories: []
+  # 本项目使用本地固定版本 Chart，无需添加远程 Helm 仓库
+
+# ============================================
+# 全局 cleanup hook：仅 helmfile destroy 时自动强制清理 PVC / PV / VolumeAttachment / 命名空间
+# ============================================
+hooks:
+  - events: ["cleanup"]
+    showlogs: true
+    command: "sh"
+    args:
+      - "-c"
+      - |
+        CMD="{{`{{ .HelmfileCommand }}`}}"
+        case "$CMD" in
+          destroy|delete) ;;
+          *) exit 0 ;;
+        esac
+
+        if ! command -v kubectl >/dev/null 2>&1; then
+          echo "⚠️  [destroy-cleanup] 未找到 kubectl，跳过 PVC/PV/命名空间自动清理"
+          exit 0
+        fi
+
+        NS="{{ .Values.namespace }}"
+        RELEASE="{{ .Values.releaseName }}"
+        APP="n9e"
+        echo "🧹 [destroy-cleanup] 开始自动清理 namespace=$NS 的 PVC/PV/VolumeAttachment/命名空间..."
+
+        REMAINING_RELEASES="$(helm list -n "$NS" -q 2>/dev/null | grep -E "^${RELEASE}$" || true)"
+        if [ -n "$REMAINING_RELEASES" ]; then
+          echo "ℹ️  检测到本项目仍有 release 存在，判定为非完整 destroy，跳过清理"
+          exit 0
+        fi
+
+        force_delete_pvc() {
+          pvc_ns="$1"; pvc_name="$2"
+          if kubectl get pvc "$pvc_name" -n "$pvc_ns" >/dev/null 2>&1; then
+            echo "  - 删除 PVC $pvc_ns/$pvc_name"
+            kubectl delete pvc "$pvc_name" -n "$pvc_ns" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+            if kubectl get pvc "$pvc_name" -n "$pvc_ns" >/dev/null 2>&1; then
+              kubectl patch pvc "$pvc_name" -n "$pvc_ns" --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1 || true
+              kubectl delete pvc "$pvc_name" -n "$pvc_ns" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+            fi
+          fi
+        }
+
+        force_delete_pv() {
+          pv_name="$1"
+          if kubectl get pv "$pv_name" >/dev/null 2>&1; then
+            echo "  - 删除 PV $pv_name"
+            kubectl delete pv "$pv_name" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+            if kubectl get pv "$pv_name" >/dev/null 2>&1; then
+              kubectl patch pv "$pv_name" --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1 || true
+              kubectl delete pv "$pv_name" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+            fi
+          fi
+        }
+
+        for PVC in $(kubectl get pvc -n "$NS" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true); do
+          force_delete_pvc "$NS" "$PVC"
+        done
+
+        PVS="$(kubectl get pv -l "app=$APP,managed-by=helmfile" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)"
+        NS_PVS="$(kubectl get pv -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.claimRef.namespace}{"\n"}{end}' 2>/dev/null | awk -v ns="$NS" '$2==ns {print $1}' || true)"
+        TARGET_PVS=""
+        for PV in $PVS $NS_PVS; do
+          case " $TARGET_PVS " in *" $PV "*) ;; *) TARGET_PVS="$TARGET_PVS $PV" ;; esac
+        done
+
+        force_delete_volume_attachments() {
+          local va
+          for va in $(kubectl get volumeattachments -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.source.persistentVolumeName}{"\n"}{end}' 2>/dev/null | awk -v pvs=" $TARGET_PVS " 'index(pvs, " " $2 " ")>0 {print $1}'); do
+            echo "  - 删除 VolumeAttachment $va"
+            kubectl delete volumeattachment "$va" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+            for i in 1 2 3 4 5; do
+              kubectl get volumeattachment "$va" >/dev/null 2>&1 || break
+              sleep 2
+            done
+            if kubectl get volumeattachment "$va" >/dev/null 2>&1; then
+              echo "  - VolumeAttachment $va 卡在 Terminating，移除 finalizer..."
+              kubectl patch volumeattachment "$va" --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1 || true
+              kubectl delete volumeattachment "$va" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+            fi
+          done
+        }
+
+        force_delete_volume_attachments
+        for PV in $TARGET_PVS; do
+          force_delete_pv "$PV"
+        done
+
+        if kubectl get namespace "$NS" >/dev/null 2>&1; then
+          for POD in $(kubectl get pods -n "$NS" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true); do
+            kubectl delete pod "$POD" -n "$NS" --force --grace-period=0 --ignore-not-found --wait=false >/dev/null 2>&1 || true
+          done
+          echo "  - 删除命名空间 $NS（强制清理残留资源）"
+          kubectl delete namespace "$NS" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+          if kubectl get namespace "$NS" >/dev/null 2>&1; then
+            echo "  - 等待命名空间 $NS 删除完成..."
+            for i in $(seq 1 60); do
+              kubectl get namespace "$NS" >/dev/null 2>&1 || break
+              sleep 2
+            done
+            if kubectl get namespace "$NS" >/dev/null 2>&1; then
+              echo "⚠️  命名空间 $NS 仍在 Terminating，请检查残留资源/finalizer"
+            fi
+          fi
+        fi
+        echo "✅ [destroy-cleanup] 自动清理完成（底层存储数据目录未删除）"
+
+templates:
+  default: &default
+    createNamespace: true
+    wait: false
+    force: false
+    recreatePods: false
+    cleanupOnFail: true
+
+releases:
+  - name: {{ .Values.releaseName }}
+    <<: *default
+    chart: ./charts/n9e-{{ .Values.chartVersion }}.tgz
+    namespace: '{{ .Values.namespace }}'
+    missingFileHandler: Error
+    timeout: 600
+    values:
+      - values/n9e.yaml.gotmpl
+    hooks:
+      # prepare：修正历史 Helm release / 手工资源遗留的 Helm 归属元数据
+      - events: ["prepare"]
+        showlogs: true
+        command: "sh"
+        args:
+          - "-c"
+          - |
+            NS="{{ .Values.namespace }}"
+            RELEASE="{{ .Values.releaseName }}"
+            NOTIFY_CM="{{ .Values.notifyScriptsConfigMapName }}"
+            NOTIFY_SECRET="{{ .Values.notifyScriptsSecretName }}"
+            if command -v kubectl >/dev/null 2>&1 && kubectl get namespace "$NS" >/dev/null 2>&1; then
+              fix_owner() {
+                KIND="$1"; NAME="$2"
+                if kubectl -n "$NS" get "$KIND" "$NAME" >/dev/null 2>&1; then
+                  CURRENT_RELEASE="$(kubectl -n "$NS" get "$KIND" "$NAME" -o jsonpath='{.metadata.annotations.meta\.helm\.sh/release-name}' 2>/dev/null || true)"
+                  if [ "${CURRENT_RELEASE}" != "$RELEASE" ]; then
+                    echo "🔄 修正 $KIND/$NAME Helm 归属: ${CURRENT_RELEASE:-<none>} -> $RELEASE"
+                  fi
+                  kubectl -n "$NS" label "$KIND" "$NAME" app.kubernetes.io/managed-by=Helm --overwrite >/dev/null 2>&1 || true
+                  kubectl -n "$NS" annotate "$KIND" "$NAME" \
+                    meta.helm.sh/release-name="$RELEASE" \
+                    meta.helm.sh/release-namespace="$NS" \
+                    --overwrite >/dev/null 2>&1 || true
+                fi
+              }
+              fix_owner secret "$RELEASE"
+              fix_owner secret "$NOTIFY_SECRET"
+              fix_owner configmap "$NOTIFY_CM"
+              fix_owner serviceaccount "$RELEASE"
+              fix_owner service "$RELEASE"
+              fix_owner deployment "$RELEASE"
+              fix_owner horizontalpodautoscaler "$RELEASE"
+              fix_owner poddisruptionbudget "$RELEASE"
+              fix_owner persistentvolumeclaim "${RELEASE}-logs"
+              fix_owner persistentvolumeclaim "${RELEASE}-data"
+              fix_owner gateway "$RELEASE"
+              fix_owner httproute "$RELEASE"
+            fi
+      # presync：等待 Terminating 命名空间删除完成，最多 300 秒
+      - events: ["presync"]
+        showlogs: true
+        command: "sh"
+        args:
+          - "-c"
+          - |
+            NS="{{ .Values.namespace }}"
+            if command -v kubectl >/dev/null 2>&1 && kubectl get namespace "$NS" >/dev/null 2>&1; then
+              PHASE="$(kubectl get namespace "$NS" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+              if [ "$PHASE" = "Terminating" ]; then
+                echo "⏳ 命名空间 $NS 正在终止，等待删除完成..."
+                for i in $(seq 1 150); do
+                  kubectl get namespace "$NS" >/dev/null 2>&1 || break
+                  sleep 2
+                done
+                if kubectl get namespace "$NS" >/dev/null 2>&1; then
+                  echo "❌ 命名空间 $NS 仍在 Terminating，请清理残留资源/finalizer 后重试"
+                  exit 1
+                fi
+                echo "✅ 命名空间 $NS 已删除，继续创建"
+              fi
+            fi

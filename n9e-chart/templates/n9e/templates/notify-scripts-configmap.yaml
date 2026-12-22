@@ -1,0 +1,18 @@
+{{- if and .Values.notifyScripts.enabled (eq .Values.mode "center") }}
+{{- /*
+  告警通知脚本 ConfigMap：直接从 Chart 根目录 scripts/*.py 渲染，
+  脚本文件随 Chart 一起打包，无需手动维护 manifests/n9e-scripts-configmap.yaml。
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ default "n9e-scripts" .Values.notifyScripts.configMapName | quote }}
+  namespace: {{ include "common.names.namespace" . | quote }}
+  labels: {{- include "common.labels.standard" ( dict "customLabels" .Values.podLabels "context" $ ) | nindent 4 }}
+    app.kubernetes.io/component: notify-scripts
+data:
+{{- range $path, $_ := .Files.Glob "scripts/*.py" }}
+  {{ base $path }}: |
+{{ $.Files.Get $path | indent 4 }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,22 @@
+# =============================================================================
+# Nightingale 告警通知脚本 - Helm values 覆盖片段（兼容入口）
+# =============================================================================
+# 5 个 Python 通知脚本已直接内置到 Chart 根目录 scripts/*.py，并随 Chart 打包；
+# 启用 notifyScripts 后由 Helm 自动渲染 ConfigMap / Secret 并挂载到 n9e 容器，
+# 不再需要手动 kubectl apply manifests 或运行 gen-scripts-configmap.py。
+#
+# 使用方式（直接使用 Helm 时）：
+#   helm upgrade --install n9e-center ./templates/n9e -n n9e \
+#     -f ./templates/n9e/values.yaml \
+#     -f ./templates/n9e/values-notify-scripts.yaml
+#
+# 使用 Helmfile 部署时，values/_base.yaml.gotmpl 默认已开启 notifyScripts。
+# 脚本内配置优先级：
+#   payload.params（n9e 告警渠道下发） > 环境变量（Secret n9e-scripts-secret） > 脚本内默认值
+# =============================================================================
+notifyScripts:
+  enabled: true
+  # 可在本文件或 Helmfile values 中覆盖，例如：
+  # env:
+  #   MAIL_PASS: "your-mail-password"
+  #   GRAFANA_TOKEN: "your-grafana-token"

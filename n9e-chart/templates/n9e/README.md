@@ -40,6 +40,37 @@
 - **MySQL 已创建 `n9e_v6` 数据库**（n9e 会自动建表）
 - **（可选）Gateway API**：若需对外暴露服务，需集群已安装 [Gateway API CRD](https://gateway-api.sigs.k8s.io/) 和支持的控制器
 
+## Helmfile + 本地固定版本 Chart（推荐）
+
+Chart 源码已迁移到 `n9e-chart/templates/n9e/`，本地固定版本 Chart 包位于
+`n9e-chart/charts/n9e-1.0.0.tgz`，由 `n9e-chart/helmfile.yaml.gotmpl` 统一管理：
+
+```bash
+cd n9e-chart
+bash update-charts.sh                      # 修改 Chart 源码后重新打包固定版本
+helmfile -f helmfile.yaml.gotmpl template  # 渲染校验
+helmfile -f helmfile.yaml.gotmpl diff
+helmfile -f helmfile.yaml.gotmpl sync      # wait:false，不等待镜像拉取/Ready
+helmfile -f helmfile.yaml.gotmpl destroy   # 自动清理 PVC/PV/VolumeAttachment/命名空间
+```
+
+默认配置与行为：
+
+- 默认 release `n9e-center`、namespace `n9e`，多环境支持 `default/dev/staging/prod`；
+- 镜像使用华为云 SWR 私有库：`swr.cn-east-3.myhuaweicloud.com/iflyelf/nightingale:latest-aggregation`，默认 `imagePullPolicy: Always`；
+- 私有库拉取密钥通过 `N9E_IMAGE_PULL_SECRET` 注入 `image.pullSecrets`；
+- 滚动更新使用 `RollingUpdate`（`maxUnavailable: 0`、`maxSurge: 1`）；
+- 硬性节点亲和性（默认 `application/n9e=nightingale` + `kubernetes.io/os=linux`）与多副本 Pod 硬反亲和性；
+- Helmfile release 设置 `wait: false`，安装/升级不等待镜像下载和 Pod Ready；
+- 所有 Pod 与容器设置 `appArmorProfile.type: Unconfined`，保留 `seccompProfile.type: RuntimeDefault`；
+- 告警通知脚本 `scripts/*.py` 已内置到 Chart 中，随 Chart 一起打包，并由 Chart 模板自动渲染 ConfigMap `n9e-scripts` 与 Secret `n9e-scripts-secret`，无需手动 `kubectl apply manifests`；
+- Helmfile 默认开启通知脚本，敏感配置可通过 `N9E_NOTIFY_MAIL_PASS`、`N9E_NOTIFY_GRAFANA_TOKEN` 等环境变量覆盖；也支持 `N9E_NOTIFY_SCRIPTS_EXISTING_SECRET` 复用已有 Secret；
+- 生命周期 Hook：`destroy/delete` 时强制清理 PVC/PV/VolumeAttachment/命名空间；`prepare` 修正旧资源 Helm 归属；`presync` 自动等待 Terminating 命名空间删除（最多 300 秒）；
+- 当前 Chart 不包含 CronJob 和备份脚本；后续新增时遵循统一规范：CronJob 设置 `ttlSecondsAfterFinished: 3600`，备份脚本使用 `EXIT trap` 保证失败时也清理过期备份文件。
+
+> 所有配置均支持环境变量覆盖，详见 `n9e-chart/values/_base.yaml.gotmpl`。
+> 当前工作区默认保留 MySQL 主库地址 `mysql-cluster-primary.mysql.svc.cluster.local`、用户 `iflyelf` 及现有密码配置。
+
 ## 快速部署（5分钟）
 
 ### 前提条件
@@ -82,18 +113,23 @@ kubectl label node <node-name> application/n9e=nightingale
 kubectl get nodes -l application/n9e=nightingale
 ```
 
-> 如果不想使用节点亲和性固定节点，可在部署时关闭：`--set affinity=null`，或在自定义 values 中将 `affinity: {}` 置空。
+> 如节点标签键值不同，可通过 Helmfile 环境变量 `N9E_NODE_LABEL_KEY` / `N9E_NODE_LABEL_VALUE` 覆盖；生产环境建议保持硬性节点亲和性。
 
 ### 4. 部署中心端
 
 ```bash
-# 进入 Chart 所在的父目录（包含 n9e-chart 目录的目录）
+# 方式一：在 n9e-chart 目录执行 Helmfile 部署（推荐）
+cd n9e-chart
+helmfile -f helmfile.yaml.gotmpl sync
 
-# 方式一：直接安装（使用 values.yaml 中的默认配置）
-helm install n9e-center ./n9e-chart --namespace n9e
+# 方式二：以下从仓库根目录执行，直接 Helm 安装本地 Chart（启用内置通知脚本）
+cd ..
+helm upgrade --install n9e-center ./n9e-chart/templates/n9e --namespace n9e \
+  -f ./n9e-chart/templates/n9e/values-notify-scripts.yaml
 
-# 方式二：覆盖关键配置
-helm install n9e-center ./n9e-chart --namespace n9e \
+# 方式三：直接 Helm 并覆盖关键配置
+helm upgrade --install n9e-center ./n9e-chart/templates/n9e --namespace n9e \
+  -f ./n9e-chart/templates/n9e/values-notify-scripts.yaml \
   --set externalDatabase.password="your-mysql-password" \
   --set externalRedis.password="your-redis-password"
 ```
@@ -125,7 +161,7 @@ Percona Operator 自动创建多个 Service 和端口:
 
 | Service                       | 端口 | 用途            | 推荐场景                         |
 | ----------------------------- | ---- | --------------- | -------------------------------- |
-| `mysql-cluster-mysql-primary` | 3306 | 直连主节点      | **推荐**: 避免 Router 层权限问题 |
+| `mysql-cluster-primary` | 3306 | 直连主节点      | **推荐**: 避免 Router 层权限问题 |
 | `mysql-cluster-router`        | 6446 | Router 读写端口 | Group Replication 负载均衡       |
 | `mysql-cluster-router`        | 6447 | Router 只读端口 | 只读查询                         |
 | `mysql-cluster-router`        | 3306 | Router 标准端口 | ⚠️ 行为不确定,不推荐           |
@@ -160,13 +196,16 @@ EXIT;
 
 - Percona Group Replication 集群中,只有主节点 (primary) 可写
 - 副本 (replica) 处于 `super_read_only` 模式
-- 不确定哪个是主节点时,使用 `mysql-cluster-mysql-primary` Service (自动指向主节点)
+- 不确定哪个是主节点时,使用 `mysql-cluster-primary` Service (自动指向主节点)
 
 ### 1. 准备自定义配置文件
 
 ```bash
-cp n9e-chart/values.yaml n9e-chart/values-production.yaml
+cp n9e-chart/templates/n9e/values.yaml n9e-chart/templates/n9e/values-production.yaml
 ```
+
+> 推荐直接使用 Helmfile + 环境变量覆盖，无需复制修改 Chart 默认 values：
+> 编辑 `n9e-chart/values/_base.yaml.gotmpl` 或在执行 Helmfile 前 export `N9E_DB_*`、`N9E_REDIS_*`、`N9E_IMAGE_*` 等环境变量。
 
 ### 2. 修改关键配置
 
@@ -176,24 +215,25 @@ cp n9e-chart/values.yaml n9e-chart/values-production.yaml
 # 副本数
 replicaCount: 3
 
-# 镜像
+# 镜像（华为云 SWR 私有库）
 image:
+  registry: swr.cn-east-3.myhuaweicloud.com
   repository: iflyelf/nightingale
-  tag: "9.4.0-aggregation"
-  pullPolicy: IfNotPresent
+  tag: "latest-aggregation"
+  pullPolicy: Always
 
 # 外置数据库
 externalDatabase:
   type: mysql
   # Percona MySQL Cluster 推荐使用 primary 直连或 Router 的读写端口
   # 方式1: 直连 primary (推荐,避免 Router 层权限问题)
-  host: "mysql-cluster-mysql-primary.mysql.svc.cluster.local"
+  host: "mysql-cluster-primary.mysql.svc.cluster.local"
   port: 3306
   # 方式2: 使用 Router 读写端口 (Group Replication 负载均衡)
   # host: "mysql-cluster-router.mysql.svc.cluster.local"
   # port: 6446  # 注意是 6446 而非 3306
   database: "n9e_v6"
-  username: "root"
+  username: "iflyelf"
   password: "YOUR_MYSQL_PASSWORD"  # 修改为实际密码
   # 提示: Percona Operator 自动生成的密码在 Secret mysql-cluster-secrets 的 root 字段中
   # 获取: kubectl get secret -n mysql mysql-cluster-secrets -o jsonpath='{.data.root}' | base64 -d
@@ -223,7 +263,7 @@ autoscaling:
   targetCPUUtilizationPercentage: 70
 
 # 节点亲和性（固定调度节点）
-# 默认要求节点带 application/n9e=nightingale 标签，可按需修改标签键值
+# 默认要求节点带 application/n9e=nightingale 标签且为 Linux 节点
 affinity:
   nodeAffinity:
     requiredDuringSchedulingIgnoredDuringExecution:
@@ -232,7 +272,10 @@ affinity:
             - key: application/n9e
               operator: In
               values: ["nightingale"]
-  # 多副本分散到不同节点，避免单点
+            - key: kubernetes.io/os
+              operator: In
+              values: ["linux"]
+  # 多副本分散到不同节点，避免单点（硬反亲和）
   podAntiAffinity:
     requiredDuringSchedulingIgnoredDuringExecution:
       - labelSelector:
@@ -240,7 +283,17 @@ affinity:
             - key: app.kubernetes.io/name
               operator: In
               values: ["n9e"]
+            - key: app.kubernetes.io/component
+              operator: In
+              values: ["nightingale"]
         topologyKey: kubernetes.io/hostname
+
+# 滚动更新策略（0 不可用，先起新 Pod）
+updateStrategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxUnavailable: 0
+    maxSurge: 1
 ```
 
 > 部署前务必给目标节点打标签，否则硬性亲和性会导致 Pod `Pending`：
@@ -252,9 +305,16 @@ affinity:
 ### 3. 部署
 
 ```bash
-helm install n9e-center ./n9e-chart \
+# 推荐 Helmfile 部署
+cd n9e-chart
+helmfile -f helmfile.yaml.gotmpl -e prod diff
+helmfile -f helmfile.yaml.gotmpl -e prod sync
+
+# 或直接 Helm 安装本地 Chart
+helm upgrade --install n9e-center ./n9e-chart/templates/n9e \
   --namespace n9e \
-  -f n9e-chart/values-production.yaml
+  -f n9e-chart/templates/n9e/values-notify-scripts.yaml \
+  -f n9e-chart/templates/n9e/values-production.yaml
 ```
 
 ### 4. 验证部署
@@ -405,7 +465,7 @@ gateway:
 **安装命令：**
 
 ```bash
-helm install n9e-center ./n9e-chart -n n9e \
+helm install n9e-center ./n9e-chart/templates/n9e -n n9e \
   --set gateway.enabled=true \
   --set gateway.gatewayClassName=nginx \
   --set gateway.httpRoute.hostnames[0]=n9e.example.com
@@ -467,7 +527,7 @@ gateway:
 **安装命令：**
 
 ```bash
-helm install n9e-center ./n9e-chart -n n9e \
+helm install n9e-center ./n9e-chart/templates/n9e -n n9e \
   --set gateway.enabled=true \
   --set gateway.create=false \
   --set gateway.httpRoute.parentRefs[0].name=shared-gateway \
@@ -822,52 +882,54 @@ payload.params（n9e 告警渠道下发）> 环境变量（Secret 注入）> 脚
 
 即告警渠道通过 params 下发的配置（如 `callback_server_url`、`feishu_domain`、`grafana_token` 等）优先级最高，可覆盖容器环境变量。
 
+### 内置集成说明
+
+脚本已直接纳入 Chart 管理，不再需要 `manifests/`、`gen-scripts-configmap.py` 或手工 `kubectl apply`：
+
+- 脚本源文件：`n9e-chart/templates/n9e/scripts/*.py`（位于 Chart 根目录，随 `.tgz` 一起打包）；
+- Chart 模板：`templates/notify-scripts-configmap.yaml` 使用 `.Files.Glob "scripts/*.py"` 自动生成 ConfigMap `n9e-scripts`；
+- Chart 模板：`templates/notify-scripts-secret.yaml` 根据 `values.notifyScripts.env` 自动生成 Secret `n9e-scripts-secret`；
+- Deployment 在 `notifyScripts.enabled=true` 且 `mode=center` 时自动注入 initContainer、脚本挂载、Python 依赖目录、`envFrom` 以及脚本 checksum 注解（脚本变更自动触发滚动更新）；
+- Chart `values.yaml` 与 Helmfile 的 `values/_base.yaml.gotmpl` 均默认 `notifyScripts.enabled: true`（Helmfile 对应 `notifyScriptsEnabled`）。
+
 ### 部署步骤
 
-**1. 修改敏感配置**
+**1. 配置敏感环境变量**
 
-编辑 `manifests/n9e-scripts-secret.yaml`，填入实际的邮箱密码、Grafana Token、飞书域名、回调服务地址等。集群内回调地址建议使用 Service 名称：
-
-```yaml
-CALLBACK_SERVER_URL: "http://n9e-gateway.n9e.svc.cluster.local:5000"
-```
-
-**2. 如需修改脚本，重新生成 ConfigMap**
-
-脚本源文件位于 `scripts/` 目录。修改后运行生成命令：
+使用 Helmfile 时通过环境变量覆盖（推荐）：
 
 ```bash
-python3 gen-scripts-configmap.py
-```
+export N9E_NOTIFY_MAIL_PASS='your-mail-password'
+export N9E_NOTIFY_GRAFANA_TOKEN='your-grafana-token'
+# 可选：自定义回调服务地址、飞书域名、超时等
+# export N9E_NOTIFY_CALLBACK_SERVER_URL='http://n9e-gateway.n9e.svc.cluster.local:5000'
 
-**3. 应用 ConfigMap 和 Secret**
-
-```bash
-kubectl apply -f manifests/n9e-scripts-configmap.yaml
-kubectl apply -f manifests/n9e-scripts-secret.yaml
-```
-
-**4. 部署 Chart（附加 values 片段）**
-
-`-f` 的 values 文件路径需带上 chart 目录前缀（相对当前执行目录）：
-
-```bash
-# 在 n9e-chart 的上级目录执行
-helm upgrade --install n9e-center ./n9e-chart -n n9e \
-  -f ./n9e-chart/values.yaml \
-  -f ./n9e-chart/values-notify-scripts.yaml
-```
-
-或先进入 chart 目录，用 `.` 指向当前目录：
-
-```bash
 cd n9e-chart
-helm upgrade --install n9e-center . -n n9e \
-  -f values.yaml \
-  -f values-notify-scripts.yaml
+helmfile -f helmfile.yaml.gotmpl diff
+helmfile -f helmfile.yaml.gotmpl sync
 ```
 
-**5. 在 Nightingale 后台配置通知媒介**
+也可直接在 `values/_base.yaml.gotmpl` 或 `templates/n9e/values.yaml` 的 `notifyScripts.env` 中修改；如需复用已有 Secret，设置 `N9E_NOTIFY_SCRIPTS_EXISTING_SECRET=your-secret-name`。
+
+**2. 修改脚本后重新打包 Resource**
+
+脚本源文件位于 `n9e-chart/templates/n9e/scripts/`。修改后执行：
+
+```bash
+bash n9e-chart/update-charts.sh
+```
+
+再执行 Helmfile `diff/sync` 即可；Chart 会重新渲染 ConfigMap 并更新 Pod checksum，自动触发 Deployment 滚动更新。
+
+**3. 直接使用 Helm 部署（附加 values 片段）**
+
+```bash
+helm upgrade --install n9e-center ./n9e-chart/templates/n9e -n n9e \
+  -f ./n9e-chart/templates/n9e/values.yaml \
+  -f ./n9e-chart/templates/n9e/values-notify-scripts.yaml
+```
+
+**4. 在 Nightingale 后台配置通知媒介**
 
 脚本路径填写容器内绝对路径：
 
@@ -984,7 +1046,7 @@ n9e 的通知脚本超时**不在配置文件或 Helm values 中**，而是在 W
 确保中心端配置中 `config.http.apiForService.enable=true`，可通过 helm upgrade 修改：
 
 ```bash
-helm upgrade n9e-center ./n9e-chart -n n9e \
+helm upgrade n9e-center ./n9e-chart/templates/n9e -n n9e \
   --set config.http.apiForService.enable=true \
   --reuse-values
 ```
@@ -993,8 +1055,8 @@ helm upgrade n9e-center ./n9e-chart -n n9e \
 
 ```bash
 # 使用预置的边缘配置
-helm install n9e-edge ./n9e-chart \
-  -f n9e-chart/values-edge.yaml \
+helm install n9e-edge ./n9e-chart/templates/n9e \
+  -f n9e-chart/templates/n9e/values-edge.yaml \
   --namespace n9e \
   --set config.edge.centerApi.addrs[0]="http://n9e-center.n9e.svc.cluster.local:17000"
 ```
@@ -1005,11 +1067,11 @@ helm install n9e-edge ./n9e-chart \
 
 ```bash
 # 边缘节点 1
-helm install n9e-edge1 ./n9e-chart -f n9e-chart/values-edge.yaml -n n9e \
+helm install n9e-edge1 ./n9e-chart/templates/n9e -f n9e-chart/templates/n9e/values-edge.yaml -n n9e \
   --set config.alert.heartbeat.engineName=edge1
 
 # 边缘节点 2
-helm install n9e-edge2 ./n9e-chart -f n9e-chart/values-edge.yaml -n n9e \
+helm install n9e-edge2 ./n9e-chart/templates/n9e -f n9e-chart/templates/n9e/values-edge.yaml -n n9e \
   --set config.alert.heartbeat.engineName=edge2 \
   --set externalRedis.address="redis-edge2.redis.svc.cluster.local:6379"
 ```
@@ -1027,8 +1089,15 @@ helm install n9e-edge2 ./n9e-chart -f n9e-chart/values-edge.yaml -n n9e \
 # 查看当前版本
 helm list -n n9e
 
-# 升级（修改配置后）
-helm upgrade n9e-center ./n9e-chart -n n9e -f values-production.yaml
+# 升级（推荐 Helmfile；修改配置后在 n9e-chart 目录执行）
+cd n9e-chart
+helmfile -f helmfile.yaml.gotmpl diff
+helmfile -f helmfile.yaml.gotmpl sync
+
+# 或从仓库根目录直接 Helm 升级本地 Chart
+helm upgrade n9e-center ./n9e-chart/templates/n9e -n n9e \
+  -f ./n9e-chart/templates/n9e/values-notify-scripts.yaml \
+  -f ./n9e-chart/values-production.yaml
 
 # 查看升级历史
 helm history n9e-center -n n9e
@@ -1051,7 +1120,7 @@ helm rollback n9e-center 2 -n n9e
 kubectl scale deployment -n n9e n9e-center --replicas=5
 
 # 或通过 helm upgrade
-helm upgrade n9e-center ./n9e-chart -n n9e --set replicaCount=5 --reuse-values
+helm upgrade n9e-center ./n9e-chart/templates/n9e -n n9e --set replicaCount=5 --reuse-values
 ```
 
 ### 卸载
@@ -1158,7 +1227,7 @@ kubectl get secret -n mysql mysql-cluster-psuser-root -o yaml
 
 # 3. 测试直连 primary
 kubectl run mysql-client --rm -it --image=mysql:8.0 --restart=Never -n mysql -- \
-  mysql -h mysql-cluster-mysql-primary.mysql.svc.cluster.local -P 3306 -uroot -p'<密码>' -e "SELECT 1"
+  mysql -h mysql-cluster-primary.mysql.svc.cluster.local -P 3306 -uroot -p'<密码>' -e "SELECT 1"
 
 # 4. 测试 Router 读写端口 (6446)
 kubectl run mysql-client --rm -it --image=mysql:8.0 --restart=Never -n mysql -- \
@@ -1170,7 +1239,7 @@ kubectl run mysql-client --rm -it --image=mysql:8.0 --restart=Never -n mysql -- 
 ```yaml
 # 方案1: 使用 primary 直连 (推荐)
 externalDatabase:
-  host: "mysql-cluster-mysql-primary.mysql.svc.cluster.local"
+  host: "mysql-cluster-primary.mysql.svc.cluster.local"
   port: 3306
   password: "从 Secret 获取的正确密码"
 
@@ -1189,7 +1258,7 @@ externalDatabase:
 
 **解决方案**:
 
-- 确保使用 `mysql-cluster-mysql-primary` (primary) 或 Router 的 `6446` 端口
+- 确保使用 `mysql-cluster-primary` (primary) 或 Router 的 `6446` 端口
 - 避免直接连 `mysql-cluster-mysql-0/1/2` (可能是副本)
 - Router 的 `6447` 是只读端口,`6446` 才是读写端口
 
@@ -1198,7 +1267,7 @@ externalDatabase:
 ```bash
 # 从 n9e Pod 内部测试
 kubectl exec -n n9e <n9e-pod-name> -- \
-  nc -zv mysql-cluster-mysql-primary.mysql.svc.cluster.local 3306
+  nc -zv mysql-cluster-primary.mysql.svc.cluster.local 3306
 
 # 检查网络策略
 kubectl get networkpolicies -n n9e
@@ -1363,11 +1432,11 @@ networkPolicy:
 | 参数 | 说明 | 默认值 |
 |------|------|--------|
 | `externalDatabase.type` | 数据库类型：mysql/postgres/sqlite | `mysql` |
-| `externalDatabase.host` | 数据库主机 | `mysql-cluster-router.mysql.svc.cluster.local` |
+| `externalDatabase.host` | 数据库主机 | `mysql-cluster-primary.mysql.svc.cluster.local` |
 | `externalDatabase.port` | 数据库端口 | `3306` |
 | `externalDatabase.database` | 数据库名 | `n9e_v6` |
-| `externalDatabase.username` | 数据库用户 | `root` |
-| `externalDatabase.password` | 数据库密码 | `ysyh!9SKy` |
+| `externalDatabase.username` | 数据库用户 | `iflyelf` |
+| `externalDatabase.password` | 数据库密码 | 由 values/环境变量提供 |
 
 ### 外置 Redis 配置
 
@@ -1403,9 +1472,23 @@ networkPolicy:
 | `hostNetwork` | 使用宿主机网络命名空间 | `false` |
 | `hostPID` | 使用宿主机 PID 命名空间 | `false` |
 | `securityContext.runAsUser` | Pod 运行用户 ID | `0`（root，匹配镜像） |
+| `securityContext.appArmorProfile.type` | Pod AppArmor 配置 | `Unconfined` |
+| `securityContext.seccompProfile.type` | Pod seccomp 配置 | `RuntimeDefault` |
+| `containerSecurityContext.appArmorProfile.type` | 容器 AppArmor 配置 | `Unconfined` |
+| `containerSecurityContext.seccompProfile.type` | 容器 seccomp 配置 | `RuntimeDefault` |
 | `containerSecurityContext.privileged` | 是否特权容器 | `false` |
+| `updateStrategy.rollingUpdate.maxUnavailable` | 滚动更新最大不可用副本 | `0` |
+| `updateStrategy.rollingUpdate.maxSurge` | 滚动更新最大超出副本 | `1` |
+| `notifyScripts.enabled` | 启用内置通知脚本 ConfigMap/Secret 与挂载 | `true`（仅 `mode=center` 生效） |
 
-完整配置项请查看 `values.yaml`。
+### 定时任务与备份脚本规范
+
+当前 Chart 不含 CronJob 和备份脚本。后续如新增：
+
+- CronJob 必须设置 `ttlSecondsAfterFinished: 3600`，自动清理历史 Job/Pod；
+- 备份脚本使用 `trap cleanup EXIT`，确保即使备份失败也执行过期备份清理逻辑。
+
+完整配置项请查看 `values.yaml` 与 `n9e-chart/values/_base.yaml.gotmpl`。
 
 ## 架构说明
 

@@ -1,0 +1,131 @@
+# ============================================
+# n9e Chart values 模板（由 Helmfile 渲染）
+# ============================================
+mode: {{ .Values.mode | quote }}
+timezone: {{ .Values.timezone | quote }}
+image:
+  registry: {{ .Values.imageRegistry | quote }}
+  repository: {{ .Values.imageRepository | quote }}
+  tag: {{ .Values.imageTag | quote }}
+  pullPolicy: {{ .Values.imagePullPolicy | quote }}
+{{- if .Values.imagePullSecret }}
+  pullSecrets:
+    - name: {{ .Values.imagePullSecret | quote }}
+{{- end }}
+replicaCount: {{ .Values.replicas }}
+
+service:
+  type: {{ .Values.serviceType | quote }}
+
+resources:
+  requests:
+    cpu: {{ .Values.resourcesRequestsCpu | quote }}
+    memory: {{ .Values.resourcesRequestsMemory | quote }}
+  limits:
+    cpu: {{ .Values.resourcesLimitsCpu | quote }}
+    memory: {{ .Values.resourcesLimitsMemory | quote }}
+
+# 所有工作负载 Pod/容器设置 AppArmor Unconfined（保留 seccomp RuntimeDefault）
+securityContext:
+  appArmorProfile:
+    type: Unconfined
+  seccompProfile:
+    type: RuntimeDefault
+  runAsUser: 0
+  runAsGroup: 0
+  fsGroup: 0
+  runAsNonRoot: false
+
+containerSecurityContext:
+  appArmorProfile:
+    type: Unconfined
+  seccompProfile:
+    type: RuntimeDefault
+  allowPrivilegeEscalation: false
+  privileged: false
+  runAsUser: 0
+  capabilities:
+    drop:
+      - ALL
+    add: []
+
+# 硬性节点亲和性 + 多副本 Pod 硬反亲和性
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: {{ .Values.nodeLabelKey | quote }}
+              operator: In
+              values:
+                - {{ .Values.nodeLabelValue | quote }}
+            - key: kubernetes.io/os
+              operator: In
+              values:
+                - linux
+  podAntiAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      - labelSelector:
+          matchExpressions:
+            - key: app.kubernetes.io/name
+              operator: In
+              values:
+                - n9e
+            - key: app.kubernetes.io/component
+              operator: In
+              values:
+                - nightingale
+        topologyKey: kubernetes.io/hostname
+
+updateStrategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxUnavailable: {{ .Values.maxUnavailable }}
+    maxSurge: {{ .Values.maxSurge }}
+
+externalDatabase:
+  type: {{ .Values.dbType | quote }}
+  host: {{ .Values.dbHost | quote }}
+  port: {{ .Values.dbPort }}
+  database: {{ .Values.dbName | quote }}
+  username: {{ .Values.dbUsername | quote }}
+  password: {{ .Values.dbPassword | quote }}
+  dsn: {{ .Values.dbDsn | quote }}
+
+externalRedis:
+  type: {{ .Values.redisType | quote }}
+  address: {{ .Values.redisAddress | quote }}
+  username: {{ .Values.redisUsername | quote }}
+  password: {{ .Values.redisPassword | quote }}
+  db: {{ .Values.redisDb }}
+
+notifyScripts:
+  enabled: {{ .Values.notifyScriptsEnabled }}
+  existingSecret: {{ .Values.notifyScriptsExistingSecret | quote }}
+  configMapName: {{ .Values.notifyScriptsConfigMapName | quote }}
+  secretName: {{ .Values.notifyScriptsSecretName | quote }}
+  initImage:
+    registry: {{ .Values.notifyInitImageRegistry | quote }}
+    repository: {{ .Values.notifyInitImageRepository | quote }}
+    tag: {{ .Values.notifyInitImageTag | quote }}
+    pullPolicy: {{ .Values.notifyInitImagePullPolicy | quote }}
+  env:
+    EMAIL_HOST: {{ .Values.notifyEmailHost | quote }}
+    EMAIL_PORT: {{ .Values.notifyEmailPort | quote }}
+    EMAIL_USER: {{ .Values.notifyEmailUser | quote }}
+    EMAIL_FROM: {{ .Values.notifyEmailFrom | quote }}
+    MAIL_PASS: {{ .Values.notifyMailPass | quote }}
+    GRAFANA_BASE_URL: {{ .Values.notifyGrafanaBaseUrl | quote }}
+    GRAFANA_TOKEN: {{ .Values.notifyGrafanaToken | quote }}
+    GRAFANA_DASHBOARD_UID: {{ .Values.notifyGrafanaDashboardUid | quote }}
+    GRAFANA_DATASOURCE_UID: {{ .Values.notifyGrafanaDatasourceUid | quote }}
+    FEISHU_DOMAIN: {{ .Values.notifyFeishuDomain | quote }}
+    DEFAULT_DOMAIN_URL: {{ .Values.notifyDefaultDomainUrl | quote }}
+    CALLBACK_SERVER_URL: {{ .Values.notifyCallbackServerUrl | quote }}
+    GRAFANA_RENDER_TIMEOUT: {{ .Values.notifyGrafanaRenderTimeout | quote }}
+    GRAFANA_API_TIMEOUT: {{ .Values.notifyGrafanaApiTimeout | quote }}
+    FEISHU_API_TIMEOUT: {{ .Values.notifyFeishuApiTimeout | quote }}
+    FEISHU_WEBHOOK_TIMEOUT: {{ .Values.notifyFeishuWebhookTimeout | quote }}
+    CALLBACK_API_TIMEOUT: {{ .Values.notifyCallbackApiTimeout | quote }}
+    SMTP_TIMEOUT: {{ .Values.notifySmtpTimeout | quote }}
+    SMS_API_TIMEOUT: {{ .Values.notifySmsApiTimeout | quote }}

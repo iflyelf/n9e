@@ -28,8 +28,8 @@ timezone: "Asia/Shanghai"
 # 镜像配置
 # ------------------------------------------------------------------------------
 image:
-  # 镜像仓库
-  registry: docker.io
+  # 镜像仓库（华为云 SWR 私有镜像库）
+  registry: swr.cn-east-3.myhuaweicloud.com
   # 镜像名称
   repository: iflyelf/nightingale
   # 镜像标签，留空则使用 Chart.appVersion
@@ -52,26 +52,26 @@ service:
   type: ClusterIP
   # ClusterIP 地址（留空自动分配）
   clusterIP: ""
-  
+
   # 中心端主服务端口（Web UI + API）
   # 注意：config.toml 默认 HTTP.Port = 17000
   port: 17000
   targetPort: 17000
   nodePort: ""
   portName: http
-  
+
   # Ibex RPC 端口（故障自愈功能）
   ibexPort: 20090
   ibexTargetPort: 20090
   ibexNodePort: ""
   ibexPortName: ibex-rpc
-  
+
   # PushGateway 端口（可选，独立部署 n9e-pushgw 时使用）
   # pushgwPort: 18000
   # pushgwTargetPort: 18000
   # pushgwNodePort: ""
   # pushgwPortName: pushgw
-  
+
   # 服务注解
   annotations: {}
   # 监听所有网络接口
@@ -199,6 +199,11 @@ resources:
 # ------------------------------------------------------------------------------
 # Pod 级别安全上下文
 securityContext:
+  # 规避 Ubuntu kernel 7.0.0-42+ AppArmor 叠加 profile 拦截进程信号；seccomp 仍保持 RuntimeDefault
+  appArmorProfile:
+    type: Unconfined
+  seccompProfile:
+    type: RuntimeDefault
   runAsUser: 0
   runAsGroup: 0
   fsGroup: 0
@@ -206,6 +211,10 @@ securityContext:
 
 # 容器级别安全上下文
 containerSecurityContext:
+  appArmorProfile:
+    type: Unconfined
+  seccompProfile:
+    type: RuntimeDefault
   allowPrivilegeEscalation: false
   privileged: false
   runAsUser: 0
@@ -236,7 +245,10 @@ affinity:
             - key: application/n9e
               operator: In
               values: ["nightingale"]
-  
+            - key: kubernetes.io/os
+              operator: In
+              values: ["linux"]
+
   # Pod 反亲和性：避免多个副本调度到同一节点
   podAntiAffinity:
     requiredDuringSchedulingIgnoredDuringExecution:
@@ -245,6 +257,9 @@ affinity:
             - key: app.kubernetes.io/name
               operator: In
               values: ["n9e"]
+            - key: app.kubernetes.io/component
+              operator: In
+              values: ["nightingale"]
         topologyKey: kubernetes.io/hostname
 
 # 节点选择器
@@ -342,7 +357,7 @@ persistence:
     accessMode: ReadWriteOnce
     size: 10Gi
     mountPath: /opt/nightingale/logs
-  
+
   # 数据目录持久化（SQLite 模式下使用）
   data:
     enabled: false
@@ -358,7 +373,7 @@ config:
   # 全局配置
   global:
     runMode: "release"
-  
+
   # 日志配置
   log:
     # 日志输出方式：stdout, stderr, file
@@ -367,7 +382,7 @@ config:
     dir: "logs"
     # 日志级别：DEBUG, INFO, WARNING, ERROR
     level: "INFO"
-  
+
   # HTTP 服务配置
   http:
     # 监听地址
@@ -385,21 +400,21 @@ config:
     exposeMetrics: true
     # 优雅关闭超时时间（秒）
     shutdownTimeout: 30
-    
+
     # API for Agent 配置
     apiForAgent:
       enable: true
       # BasicAuth 配置（可选）
       basicAuth: {}
         # user001: "ccc26da7b9aba533cbb263a36c07dcc5"
-    
+
     # API for Service 配置（边缘模式必须启用）
     apiForService:
       enable: false
       # BasicAuth 配置
       basicAuth:
         user001: "ccc26da7b9aba533cbb263a36c07dcc5"
-    
+
     # JWT 认证配置
     jwtAuth:
       # access token 过期时间（分钟）
@@ -408,18 +423,18 @@ config:
       refreshExpired: 10080
       # Redis key 前缀
       redisKeyPrefix: "/jwt/"
-    
+
     # Token 认证配置
     tokenAuth:
       enable: true
-  
+
   # 告警引擎配置
   alert:
     # 告警引擎延迟启动时间（秒），避免启动初期数据不全导致误判
     engineDelay: 30
     # 是否禁用告警引擎（仅边缘模式检查此配置）
     disable: false
-    
+
     # 心跳配置
     heartbeat:
       # 告警引擎 IP（留空自动探测）
@@ -428,12 +443,12 @@ config:
       interval: 1000
       # 告警引擎名称（中心端保持 default，边缘端可自定义如 edge1）
       engineName: "default"
-    
+
     # 告警通知配置
     alerting:
       # 通知发送并发数
       notifyConcurrency: 10
-  
+
   # Pushgw 配置
   pushgw:
     # 使用数据库中的标签覆盖上报数据的标签
@@ -442,7 +457,7 @@ config:
     forceUseServerTS: true
     # 业务组标签键名
     busiGroupLabelKey: "busigroup"
-    
+
     # 写入后端时序库配置
     writers:
       - url: "http://127.0.0.1:9090/api/v1/write"
@@ -452,12 +467,12 @@ config:
           - "X-From"
           - "n9e"
         timeout: 10000
-  
+
   # Ibex 配置（故障自愈）
   ibex:
     enable: true
     rpcListen: "0.0.0.0:20090"
-  
+
   # 中心端特有配置（仅 mode=center 时生效）
   center:
     # 指标配置文件路径
@@ -470,7 +485,7 @@ config:
       promQuerier: true
       # 是否允许匿名查看告警详情
       alertDetail: true
-  
+
   # 边缘模式特有配置（仅 mode=edge 时生效）
   edge:
     # 中心端 API 地址
@@ -491,10 +506,10 @@ externalDatabase:
   # 数据库类型：mysql, postgres, sqlite
   type: "mysql"
   # 数据库连接信息
-  host: "mysql-cluster-mysql-primary.mysql.svc.cluster.local"
+  host: "mysql-cluster-primary.mysql.svc.cluster.local"
   port: 3306
   database: "n9e_v6"
-  username: "root"
+  username: "iflyelf"
   password: "ysyh!9Sky"
   # 完整的 DSN 连接串（可选，优先级高于上面的单独配置）
   # MySQL 格式: "user:pass@tcp(host:port)/dbname?charset=utf8mb4&parseTime=True&loc=Local"
@@ -588,8 +603,8 @@ sidecars: []
 updateStrategy:
   type: RollingUpdate
   rollingUpdate:
-    maxUnavailable: 1
-    maxSurge: 0
+    maxUnavailable: 0
+    maxSurge: 1
 
 # ------------------------------------------------------------------------------
 # Pod 安全策略
@@ -637,6 +652,56 @@ configOverride: ""
 
 # 边缘模式配置文件覆盖
 edgeConfigOverride: ""
+
+# ==============================================================================
+# 告警通知脚本（内置集成）
+# ==============================================================================
+# 脚本源文件位于 Chart 根目录 scripts/*.py（随 Chart 一起打包），
+# 启用后由 Helm 自动渲染 ConfigMap n9e-scripts 与 Secret n9e-scripts-secret，
+# 无需再手动 kubectl apply manifests。
+# 仅中心端模式 (mode=center) 生效。
+# ==============================================================================
+notifyScripts:
+  # 是否启用告警通知脚本集成（中心端；仅 mode=center 生效）
+  enabled: true
+  # 使用集群中已有的 Secret 名称（设置后不再渲染 n9e-scripts-secret）
+  existingSecret: ""
+  # 渲染的 ConfigMap / Secret 名称
+  configMapName: "n9e-scripts"
+  secretName: "n9e-scripts-secret"
+  # initContainer 中安装 Python 依赖使用的镜像
+  initImage:
+    registry: docker.io
+    repository: library/python
+    tag: "3.11-alpine"
+    pullPolicy: IfNotPresent
+  # 通知脚本环境变量（写入 Secret n9e-scripts-secret）
+  env:
+    # 邮件通知（send_nightingale_email.py）
+    EMAIL_HOST: "mail.iflymail.com.cn"
+    EMAIL_PORT: "465"
+    EMAIL_USER: "qxb_super@iflymail.com.cn"
+    EMAIL_FROM: "qxb_super@iflymail.com.cn"
+    MAIL_PASS: "YOUR_MAIL_PASSWORD"
+    # Grafana 图表渲染
+    GRAFANA_BASE_URL: "http://grafana.grafana.svc.cluster.local:3000"
+    GRAFANA_TOKEN: "YOUR_GRAFANA_TOKEN"
+    GRAFANA_DASHBOARD_UID: "adl6lsk"
+    GRAFANA_DATASOURCE_UID: "efuugikql4o3kf"
+    # 飞书域名
+    FEISHU_DOMAIN: "open.xfchat.iflytek.com"
+    # N9E 平台
+    DEFAULT_DOMAIN_URL: "http://n9e-center.iflytek.com"
+    # 回调服务（告警屏蔽、AI 分析、协同群）
+    CALLBACK_SERVER_URL: "http://n9e-gateway.n9e.svc.cluster.local:5000"
+    # 超时配置（秒）
+    GRAFANA_RENDER_TIMEOUT: "15"
+    GRAFANA_API_TIMEOUT: "8"
+    FEISHU_API_TIMEOUT: "6"
+    FEISHU_WEBHOOK_TIMEOUT: "8"
+    CALLBACK_API_TIMEOUT: "6"
+    SMTP_TIMEOUT: "10"
+    SMS_API_TIMEOUT: "10"
 
 # ==============================================================================
 # 额外资源部署（extraDeploy）

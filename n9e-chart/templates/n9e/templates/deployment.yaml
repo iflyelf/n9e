@@ -1,5 +1,7 @@
 {{- /* 校验配置合法性 */ -}}
 {{- include "n9e.validateValues" . }}
+{{- $notifyScripts := and .Values.notifyScripts.enabled (eq .Values.mode "center") -}}
+{{- $notifySecretName := default .Values.notifyScripts.secretName .Values.notifyScripts.existingSecret -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -26,6 +28,12 @@ spec:
       annotations:
         # 配置变更时自动触发滚动更新
         checksum/config: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- if $notifyScripts }}
+        checksum/notify-scripts: {{ include (print $.Template.BasePath "/notify-scripts-configmap.yaml") . | sha256sum }}
+        {{- if not .Values.notifyScripts.existingSecret }}
+        checksum/notify-secret: {{ include (print $.Template.BasePath "/notify-scripts-secret.yaml") . | sha256sum }}
+        {{- end }}
+        {{- end }}
         {{- if .Values.podAnnotations }}
         {{- toYaml .Values.podAnnotations | nindent 8 }}
         {{- end }}
@@ -60,9 +68,31 @@ spec:
       # 污点容忍
       tolerations: {{- toYaml .Values.tolerations | nindent 8 }}
       {{- end }}
-      {{- if .Values.initContainers }}
+      {{- if or .Values.initContainers $notifyScripts }}
       # 初始化容器
-      initContainers: {{- toYaml .Values.initContainers | nindent 8 }}
+      initContainers:
+        {{- if .Values.initContainers }}
+        {{- toYaml .Values.initContainers | nindent 8 }}
+        {{- end }}
+        {{- if $notifyScripts }}
+        - name: install-python-deps
+          image: {{ include "common.images.image" (dict "imageRoot" .Values.notifyScripts.initImage "global" .Values.global) }}
+          imagePullPolicy: {{ .Values.notifyScripts.initImage.pullPolicy | quote }}
+          securityContext:
+            appArmorProfile:
+              type: Unconfined
+            seccompProfile:
+              type: RuntimeDefault
+          command:
+            - sh
+            - -c
+            - |
+              set -eux
+              pip install --no-cache-dir --target=/deps requests urllib3
+          volumeMounts:
+            - name: python-deps
+              mountPath: /deps
+        {{- end }}
       {{- end }}
       containers:
         - name: n9e
@@ -82,7 +112,15 @@ spec:
             {{- if .Values.extraEnvVars }}
             {{- include "common.tplvalues.render" (dict "value" .Values.extraEnvVars "context" $) | nindent 12 }}
             {{- end }}
-          {{- if or .Values.extraEnvVarsCM .Values.extraEnvVarsSecret }}
+            {{- if $notifyScripts }}
+            - name: PYTHONPATH
+              value: "/deps"
+            - name: LOG_DIR
+              value: "/data/n9e/alerts"
+            - name: IMG_DIR
+              value: "/data/n9e/alerts/images"
+            {{- end }}
+          {{- if or .Values.extraEnvVarsCM .Values.extraEnvVarsSecret $notifyScripts }}
           envFrom:
             {{- if .Values.extraEnvVarsCM }}
             - configMapRef:
@@ -91,6 +129,10 @@ spec:
             {{- if .Values.extraEnvVarsSecret }}
             - secretRef:
                 name: {{ .Values.extraEnvVarsSecret }}
+            {{- end }}
+            {{- if $notifyScripts }}
+            - secretRef:
+                name: {{ $notifySecretName }}
             {{- end }}
           {{- end }}
           ports:
@@ -152,6 +194,16 @@ spec:
             - name: data
               mountPath: {{ .Values.persistence.data.mountPath }}
             {{- end }}
+            {{- if $notifyScripts }}
+            - name: notify-scripts
+              mountPath: /opt/n9e-scripts
+              readOnly: true
+            - name: python-deps
+              mountPath: /deps
+              readOnly: true
+            - name: alert-logs
+              mountPath: /data/n9e/alerts
+            {{- end }}
             {{- if .Values.extraVolumeMounts }}
             {{- toYaml .Values.extraVolumeMounts | nindent 12 }}
             {{- end }}
@@ -172,6 +224,16 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: {{ include "common.names.fullname" . }}-data
+        {{- end }}
+        {{- if $notifyScripts }}
+        - name: notify-scripts
+          configMap:
+            name: {{ default "n9e-scripts" .Values.notifyScripts.configMapName }}
+            defaultMode: 0755
+        - name: python-deps
+          emptyDir: {}
+        - name: alert-logs
+          emptyDir: {}
         {{- end }}
         {{- if .Values.extraVolumes }}
         {{- toYaml .Values.extraVolumes | nindent 8 }}

@@ -1,0 +1,97 @@
+# ============================================
+# 公共环境变量（所有环境共享的默认值）
+# ============================================
+# 说明：helmfile 各环境（default/dev/staging/prod）不会自动继承彼此的值，
+# 因此将所有环境共享的配置集中在本文件，由每个环境通过 values 引用后再叠加各自覆盖项。
+#
+# ★ 全量环境变量覆盖：本文件所有配置项均支持通过环境变量覆盖，
+#   格式统一为 {{`{{ env "ENV_NAME" | default "默认值" }}`}}。
+#   未设置环境变量时使用默认值，无需修改文件即可通过 export 覆盖任意配置。
+
+# ==================== 基础配置 ====================
+# 本地 Chart 固定版本（由 update-charts.sh 同步）
+chartVersion: '{{ env "N9E_CHART_VERSION" | default "1.0.0" }}'
+# 命名空间
+namespace: '{{ env "N9E_NAMESPACE" | default "n9e" }}'
+# 环境标识
+environment: '{{ env "N9E_ENVIRONMENT" | default "production" }}'
+# 发布名称（默认 n9e-center，与历史 helm release 一致）
+releaseName: '{{ env "N9E_RELEASE_NAME" | default "n9e-center" }}'
+# 部署模式：center（中心端）/ edge（边缘告警引擎）
+mode: '{{ env "N9E_MODE" | default "center" }}'
+# 时区
+timezone: '{{ env "N9E_TIMEZONE" | default "Asia/Shanghai" }}'
+
+# ==================== 镜像配置（华为云 SWR 私有库）====================
+imageRegistry: '{{ env "N9E_IMAGE_REGISTRY" | default "swr.cn-east-3.myhuaweicloud.com" }}'
+imageRepository: '{{ env "N9E_IMAGE_REPOSITORY" | default "iflyelf/nightingale" }}'
+imageTag: '{{ env "N9E_IMAGE_TAG" | default "latest-aggregation" }}'
+imagePullPolicy: '{{ env "N9E_IMAGE_PULL_POLICY" | default "Always" }}'
+# SWR 私有库拉取密钥名称（留空则使用集群默认或节点免密；设置后注入 image.pullSecrets）
+imagePullSecret: '{{ env "N9E_IMAGE_PULL_SECRET" | default "" }}'
+
+# ==================== 副本与服务 ====================
+replicas: {{ env "N9E_REPLICAS" | default "2" }}
+serviceType: '{{ env "N9E_SERVICE_TYPE" | default "ClusterIP" }}'
+
+# ==================== 资源限制 ====================
+resourcesRequestsCpu: '{{ env "N9E_RESOURCES_REQUESTS_CPU" | default "4" }}'
+resourcesRequestsMemory: '{{ env "N9E_RESOURCES_REQUESTS_MEMORY" | default "8Gi" }}'
+resourcesLimitsCpu: '{{ env "N9E_RESOURCES_LIMITS_CPU" | default "4" }}'
+resourcesLimitsMemory: '{{ env "N9E_RESOURCES_LIMITS_MEMORY" | default "8Gi" }}'
+
+# ==================== 调度与滚动更新 ====================
+# 硬性节点亲和性标签
+nodeLabelKey: '{{ env "N9E_NODE_LABEL_KEY" | default "application/n9e" }}'
+nodeLabelValue: '{{ env "N9E_NODE_LABEL_VALUE" | default "nightingale" }}'
+# 滚动更新策略（maxUnavailable=0 保证可用副本；maxSurge=1 先起新 Pod）
+maxUnavailable: {{ env "N9E_MAX_UNAVAILABLE" | default "0" }}
+maxSurge: {{ env "N9E_MAX_SURGE" | default "1" }}
+
+# ==================== 数据库配置（MySQL，保留本地修改）====================
+dbType: '{{ env "N9E_DB_TYPE" | default "mysql" }}'
+dbHost: '{{ env "N9E_DB_HOST" | default "mysql-cluster-primary.mysql.svc.cluster.local" }}'
+dbPort: {{ env "N9E_DB_PORT" | default "3306" }}
+dbName: '{{ env "N9E_DB_NAME" | default "n9e_v6" }}'
+dbUsername: '{{ env "N9E_DB_USERNAME" | default "iflyelf" }}'
+dbPassword: '{{ env "N9E_DB_PASSWORD" | default "ysyh!9Sky" }}'
+dbDsn: '{{ env "N9E_DB_DSN" | default "" }}'
+
+# ==================== Redis 配置 ====================
+redisType: '{{ env "N9E_REDIS_TYPE" | default "cluster" }}'
+redisAddress: '{{ env "N9E_REDIS_ADDRESS" | default "redis-cluster-0.redis-cluster-headless.redis.svc.cluster.local:6379,redis-cluster-1.redis-cluster-headless.redis.svc.cluster.local:6379,redis-cluster-2.redis-cluster-headless.redis.svc.cluster.local:6379,redis-cluster-3.redis-cluster-headless.redis.svc.cluster.local:6379,redis-cluster-4.redis-cluster-headless.redis.svc.cluster.local:6379,redis-cluster-5.redis-cluster-headless.redis.svc.cluster.local:6379" }}'
+redisUsername: '{{ env "N9E_REDIS_USERNAME" | default "" }}'
+redisPassword: '{{ env "N9E_REDIS_PASSWORD" | default "ysyh!9SKy" }}'
+redisDb: {{ env "N9E_REDIS_DB" | default "0" }}
+
+# ==================== 告警通知脚本（内置 Chart 集成）====================
+notifyScriptsEnabled: {{ env "N9E_NOTIFY_SCRIPTS_ENABLED" | default "true" }}
+notifyScriptsExistingSecret: '{{ env "N9E_NOTIFY_SCRIPTS_EXISTING_SECRET" | default "" }}'
+notifyScriptsConfigMapName: '{{ env "N9E_NOTIFY_SCRIPTS_CONFIGMAP_NAME" | default "n9e-scripts" }}'
+notifyScriptsSecretName: '{{ env "N9E_NOTIFY_SCRIPTS_SECRET_NAME" | default "n9e-scripts-secret" }}'
+# initContainer 安装 Python 依赖使用的镜像
+notifyInitImageRegistry: '{{ env "N9E_NOTIFY_INIT_IMAGE_REGISTRY" | default "docker.io" }}'
+notifyInitImageRepository: '{{ env "N9E_NOTIFY_INIT_IMAGE_REPOSITORY" | default "library/python" }}'
+notifyInitImageTag: '{{ env "N9E_NOTIFY_INIT_IMAGE_TAG" | default "3.11-alpine" }}'
+notifyInitImagePullPolicy: '{{ env "N9E_NOTIFY_INIT_IMAGE_PULL_POLICY" | default "IfNotPresent" }}'
+
+# 通知脚本环境变量（写入 Secret n9e-scripts-secret，可用环境变量覆盖）
+notifyEmailHost: '{{ env "N9E_NOTIFY_EMAIL_HOST" | default "mail.iflymail.com.cn" }}'
+notifyEmailPort: '{{ env "N9E_NOTIFY_EMAIL_PORT" | default "465" }}'
+notifyEmailUser: '{{ env "N9E_NOTIFY_EMAIL_USER" | default "qxb_super@iflymail.com.cn" }}'
+notifyEmailFrom: '{{ env "N9E_NOTIFY_EMAIL_FROM" | default "qxb_super@iflymail.com.cn" }}'
+notifyMailPass: '{{ env "N9E_NOTIFY_MAIL_PASS" | default "YOUR_MAIL_PASSWORD" }}'
+notifyGrafanaBaseUrl: '{{ env "N9E_NOTIFY_GRAFANA_BASE_URL" | default "http://grafana.grafana.svc.cluster.local:3000" }}'
+notifyGrafanaToken: '{{ env "N9E_NOTIFY_GRAFANA_TOKEN" | default "YOUR_GRAFANA_TOKEN" }}'
+notifyGrafanaDashboardUid: '{{ env "N9E_NOTIFY_GRAFANA_DASHBOARD_UID" | default "adl6lsk" }}'
+notifyGrafanaDatasourceUid: '{{ env "N9E_NOTIFY_GRAFANA_DATASOURCE_UID" | default "efuugikql4o3kf" }}'
+notifyFeishuDomain: '{{ env "N9E_NOTIFY_FEISHU_DOMAIN" | default "open.xfchat.iflytek.com" }}'
+notifyDefaultDomainUrl: '{{ env "N9E_NOTIFY_DEFAULT_DOMAIN_URL" | default "http://n9e-center.iflytek.com" }}'
+notifyCallbackServerUrl: '{{ env "N9E_NOTIFY_CALLBACK_SERVER_URL" | default "http://n9e-gateway.n9e.svc.cluster.local:5000" }}'
+notifyGrafanaRenderTimeout: '{{ env "N9E_NOTIFY_GRAFANA_RENDER_TIMEOUT" | default "15" }}'
+notifyGrafanaApiTimeout: '{{ env "N9E_NOTIFY_GRAFANA_API_TIMEOUT" | default "8" }}'
+notifyFeishuApiTimeout: '{{ env "N9E_NOTIFY_FEISHU_API_TIMEOUT" | default "6" }}'
+notifyFeishuWebhookTimeout: '{{ env "N9E_NOTIFY_FEISHU_WEBHOOK_TIMEOUT" | default "8" }}'
+notifyCallbackApiTimeout: '{{ env "N9E_NOTIFY_CALLBACK_API_TIMEOUT" | default "6" }}'
+notifySmtpTimeout: '{{ env "N9E_NOTIFY_SMTP_TIMEOUT" | default "10" }}'
+notifySmsApiTimeout: '{{ env "N9E_NOTIFY_SMS_API_TIMEOUT" | default "10" }}'

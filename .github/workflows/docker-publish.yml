@@ -175,10 +175,10 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.upstream=${{ env.UPSTREAM_COMMIT }}
 
-      # 华为云 SWR 镜像仓库默认私有，push 后调用 SWR API 设为公开
+      # 华为云 SWR 镜像仓库保持私有：push 后调用 SWR API 将仓库设置为私有（is_public=False）
       # 需 Secrets: SWR_AK / SWR_SK（华为云账号 AK/SK，具备 swr:repo:updateRepo 权限）
-      - name: 🔓 设置 SWR 镜像为公开
-        # 可选增强步骤：不因 SWR 公开设置失败而使整条流水线失败
+      - name: 🔒 设置 SWR 镜像为私有
+        # 可选增强步骤：不因 SWR 私有设置失败而使整条流水线失败
         continue-on-error: true
         env:
           CLOUD_SDK_AK: ${{ secrets.SWR_AK }}
@@ -188,7 +188,7 @@ jobs:
           IMAGE_NAME: ${{ env.IMAGE_NAME }}
         run: |
           if [ -z "$CLOUD_SDK_AK" ] || [ -z "$CLOUD_SDK_SK" ]; then
-            echo "未配置 SWR_AK / SWR_SK，跳过设置公开"
+            echo "未配置 SWR_AK / SWR_SK，跳过设置私有（SWR 默认即私有）"
             exit 0
           fi
           pip install --quiet huaweicloudsdkcore huaweicloudsdkswr
@@ -209,9 +209,9 @@ jobs:
               req = UpdateRepoRequest()
               req.namespace = namespace
               req.repository = repository
-              req.body = UpdateRepoRequestBody(is_public=True)
+              req.body = UpdateRepoRequestBody(is_public=False)
               client.update_repo(req)
-              print(f"✅ 已设为公开: {namespace}/{repository}")
+              print(f"✅ 已设为私有: {namespace}/{repository}")
           PY
 
       - name: 📊 生成构建报告
