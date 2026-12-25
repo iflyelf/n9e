@@ -2,7 +2,9 @@
 # n9e Chart values 模板（由 Helmfile 渲染）
 # ============================================
 mode: {{ .Values.mode | quote }}
+# 时区配置
 timezone: {{ .Values.timezone | quote }}
+# 镜像配置
 image:
   registry: {{ .Values.imageRegistry | quote }}
   repository: {{ .Values.imageRepository | quote }}
@@ -12,11 +14,14 @@ image:
   pullSecrets:
     - name: {{ .Values.imagePullSecret | quote }}
 {{- end }}
+# 副本数
 replicaCount: {{ .Values.replicas }}
 
+# Service 配置
 service:
   type: {{ .Values.serviceType | quote }}
 
+# 资源限制配置
 resources:
   requests:
     cpu: {{ .Values.resourcesRequestsCpu | quote }}
@@ -36,6 +41,7 @@ securityContext:
   fsGroup: 0
   runAsNonRoot: false
 
+# 容器安全上下文
 containerSecurityContext:
   appArmorProfile:
     type: Unconfined
@@ -77,12 +83,14 @@ affinity:
                 - nightingale
         topologyKey: kubernetes.io/hostname
 
+# 更新策略
 updateStrategy:
   type: RollingUpdate
   rollingUpdate:
     maxUnavailable: {{ .Values.maxUnavailable }}
     maxSurge: {{ .Values.maxSurge }}
 
+# 外部数据库配置
 externalDatabase:
   type: {{ .Values.dbType | quote }}
   host: {{ .Values.dbHost | quote }}
@@ -92,6 +100,7 @@ externalDatabase:
   password: {{ .Values.dbPassword | quote }}
   dsn: {{ .Values.dbDsn | quote }}
 
+# 外部 Redis 配置
 externalRedis:
   type: {{ .Values.redisType | quote }}
   address: {{ .Values.redisAddress | quote }}
@@ -99,6 +108,7 @@ externalRedis:
   password: {{ .Values.redisPassword | quote }}
   db: {{ .Values.redisDb }}
 
+# 通知脚本配置
 notifyScripts:
   enabled: {{ .Values.notifyScriptsEnabled }}
   existingSecret: {{ .Values.notifyScriptsExistingSecret | quote }}
